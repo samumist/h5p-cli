@@ -1,7 +1,27 @@
 const { execSync } = require("child_process");
 const fs = require('fs');
-const superAgent = require('superagent');
+const path = require('path');
+const os = require('os');
+const axios = require('axios');
 const admZip = require("adm-zip");
+
+// Create a proxy-aware axios instance
+const createAxiosInstance = () => {
+  const proxyUrl = process.env.https_proxy || process.env.http_proxy;
+  if (!proxyUrl) {
+    return axios;
+  }
+  const proxyUrlObj = new URL(proxyUrl);
+  return axios.create({
+    proxy: {
+      protocol: proxyUrlObj.protocol.replace(':', ''),
+      host: proxyUrlObj.hostname,
+      port: parseInt(proxyUrlObj.port || (proxyUrlObj.protocol === 'https:' ? '443' : '80')),
+      auth: proxyUrlObj.username ? { username: proxyUrlObj.username, password: proxyUrlObj.password } : undefined
+    }
+  });
+};
+const requestAgent = createAxiosInstance();
 const config = require('./configLoader.js');
 const { upgradeContent } = require('./logic-content-upgrade.js');
 // builds content from template and input
@@ -52,7 +72,8 @@ const getFile = async (source, parseJson) => {
     output = fs.readFileSync(source, 'utf-8');
   }
   else {
-    output = (await superAgent.get(source).set('User-Agent', 'h5p-cli').ok(res => [200, 404].includes(res.status))).text;
+    const res = await requestAgent.get(source, { headers: {'User-Agent': 'h5p-cli'}, validateStatus: s => [200, 404].includes(s), responseType: 'text' });
+    output = res.status === 404 ? '404: Not Found' : res.data;
   }
   if (output == '404: Not Found') {
     return '';
@@ -168,10 +189,17 @@ module.exports = {
   /* retrieves list of h5p librarie
   ignoreFile - if true file is overwritten with online data */
   getRegistry: async (ignoreFile) => {
+    const globalRegistryPath = path.join(os.homedir(), '.h5p-cli', 'libraryRegistry.json');
     let list;
-    if (!ignoreFile && fs.existsSync(config.registry)) {
+    // 1. 优先全局缓存 (~/.h5p-cli/libraryRegistry.json)
+    if (!ignoreFile && fs.existsSync(globalRegistryPath)) {
+      list = JSON.parse(fs.readFileSync(globalRegistryPath, 'utf-8'));
+    }
+    // 2. 其次本地缓存 (./libraryRegistry.json)
+    else if (!ignoreFile && fs.existsSync(config.registry)) {
       list = JSON.parse(fs.readFileSync(config.registry, 'utf-8'));
     }
+    // 3. 最后联网获取
     else {
       list = await getFile(config.urls.registry, true);
     }
@@ -197,8 +225,12 @@ module.exports = {
       output.reversed[list[item].id] = list[item];
       output.regular[list[item].shortName] = list[item];
     }
-    if (ignoreFile) {
-      fs.writeFileSync(config.registry, JSON.stringify(list));
+    // 写入全局缓存（如果是从网络获取的）
+    if (!fs.existsSync(path.dirname(globalRegistryPath))) {
+      fs.mkdirSync(path.dirname(globalRegistryPath), { recursive: true });
+    }
+    if (ignoreFile || !fs.existsSync(globalRegistryPath)) {
+      fs.writeFileSync(globalRegistryPath, JSON.stringify(list));
     }
     return output;
   },
@@ -295,6 +327,14 @@ module.exports = {
         return;
       }
       done[level][dep] = registry.regular[dep];
+      // If folder not set, try to find it in libraryDirs (local install check)
+      if (!toDo[dep].folder) {
+        const machineName = done[level][dep].id;
+        const localFolder = libraryDirs[machineName];
+        if (localFolder) {
+          toDo[dep].folder = localFolder;
+        }
+      }
       let list;
       const { repoName } = registry.regular[dep]?.repo?.url ? parseGitUrl(registry.regular[dep].repo.url) : dep;
       if (cache[dep]) {
@@ -410,7 +450,7 @@ module.exports = {
   },
   // download & unzip repository
   download: async (org, repo, version, target) => {
-    const blob = (await superAgent.get(fromTemplate(config.urls.library.zip, { org, repo, version })))._body;
+    const blob = (await requestAgent.get(fromTemplate(config.urls.library.zip, { org, repo, version }), { responseType: 'arraybuffer' })).data;
     const zipFile = `${config.folders.temp}/temp.zip`;
     fs.writeFileSync(zipFile, blob);
     new admZip(zipFile).extractAllTo(config.folders.libraries);
@@ -463,6 +503,16 @@ module.exports = {
       else {
         console.log(module.exports.clone(list[item].org, list[item].repoName, version, label));
       }
+      // Fix h5p-ckeditor webpack config for newer terser (sourceMap option removed)
+      const webpackConfig = `${folder}/webpack.config.js`;
+      if (fs.existsSync(webpackConfig)) {
+        let content = fs.readFileSync(webpackConfig, 'utf-8');
+        if (content.includes('sourceMap: true')) {
+          content = content.replace(/\s*sourceMap: true,?\n?/g, '');
+          fs.writeFileSync(webpackConfig, content);
+          console.log(`>> patched ${list[item].repoName} webpack.config.js (removed sourceMap)`);
+        }
+      }
       const packageFile = `${folder}/package.json`;
       if (!fs.existsSync(packageFile)) {
         continue;
@@ -474,7 +524,14 @@ module.exports = {
       console.log('>>> npm install --ignore-scripts');
       console.log(execSync('npm install --ignore-scripts', {cwd: folder}).toString());
       console.log('>>> npm run build');
-      console.log(execSync('npm run build', {cwd: folder}).toString());
+      try {
+        console.log(execSync('npm run build', {cwd: folder}).toString());
+      }
+      catch (error) {
+        console.log(`!!! npm run build failed for ${label}, continuing anyway:`);
+        console.log(error.stdout?.toString() || '');
+        console.log(error.stderr?.toString() || '');
+      }
       fs.rmSync(`${folder}/node_modules`, { recursive: true, force: true });
     }
     return toSkip;
