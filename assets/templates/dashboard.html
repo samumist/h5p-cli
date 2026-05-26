@@ -77,10 +77,10 @@
           <div class="itemPath">{library}</div>
         </div>
         <div class="itemLinks">
-          <a class="view transition tooltip" href="view/{library}/{folder}">
+          <a class="view transition tooltip" href="view/{library}/{folder}?language={language}">
             <span class="tooltiptext">{lang_View}</span>
           </a>
-          <a class="edit transition tooltip" href="edit/{library}/{folder}">
+          <a class="edit transition tooltip" href="edit/{library}/{folder}?language={language}">
             <span class="tooltiptext">{lang_Edit}</span>
           </a>
           <div class="button transition delete tooltip" onclick="runner.remove('{folder}')">

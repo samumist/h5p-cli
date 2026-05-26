@@ -98,7 +98,7 @@ function dashboard(options) {
       const type = contentTypes.value;
       const output = await (await fetch(`${options.api}/create/${type}/${encodeURIComponent(createFolder.value)}`, {method: 'post'})).json();
       if (output.result) {
-        window.location.href = `/edit/${type}/${output?.result}`;
+        window.location.href = `/edit/${type}/${output?.result}?language=${options.language}`;
         return;
       }
       this.toggleNewContent();
