@@ -462,7 +462,8 @@ module.exports = {
       }
       const mathDisplay = (await logic.computeDependencies('h5p-math-display', 'view', null, libraryDirs[registry.regular['h5p-math-display'].id]))['h5p-math-display'];
       const mathDisplayLabel = libraryDirs[mathDisplay.id];
-      preloadedJs.push(`"/${config.folders.libraries}/${mathDisplayLabel}/dist/h5p-math-display.js"`);
+      preloadedJs.push(`"/${config.folders.libraries}/${mathDisplayLabel}/h5p-math-display-mathjax-config.js"`);
+      preloadedJs.push(`"/${config.folders.libraries}/${mathDisplayLabel}/h5p-math-display.js"`);
       const libraryConfig = JSON.parse(logic.fromTemplate(fs.readFileSync(`${require.main.path}/${config.folders.assets}/libraryConfig.json`, 'utf-8'), {
         baseUrl,
         mathDisplayLabel
@@ -563,7 +564,8 @@ module.exports = {
       }
       const mathDisplay = (await logic.computeDependencies('h5p-math-display', 'view', null, libraryDirs[registry.regular['h5p-math-display'].id]))['h5p-math-display'];
       const mathDisplayLabel = libraryDirs[mathDisplay.id];
-      preloadedJs.push(`/${config.folders.libraries}/${mathDisplayLabel}/dist/h5p-math-display.js`);
+      preloadedJs.push(`/${config.folders.libraries}/${mathDisplayLabel}/h5p-math-display-mathjax-config.js`);
+      preloadedJs.push(`/${config.folders.libraries}/${mathDisplayLabel}/h5p-math-display.js`);
       const libraryConfig = JSON.parse(logic.fromTemplate(fs.readFileSync(`${require.main.path}/${config.folders.assets}/libraryConfig.json`, 'utf-8'), {
         baseUrl,
         mathDisplayLabel
