@@ -232,6 +232,14 @@ module.exports = {
     if (ignoreFile || !fs.existsSync(globalRegistryPath)) {
       fs.writeFileSync(globalRegistryPath, JSON.stringify(list));
     }
+    // 合并本地 registry（register 命令写入的条目优先）
+    if (fs.existsSync(config.registry)) {
+      const localRegistry = JSON.parse(fs.readFileSync(config.registry, 'utf-8'));
+      for (let item in localRegistry) {
+        output.regular[localRegistry[item].shortName] = localRegistry[item];
+        output.reversed[localRegistry[item].id] = localRegistry[item];
+      }
+    }
     return output;
   },
   /* computes list of library dependencies in their correct load order
