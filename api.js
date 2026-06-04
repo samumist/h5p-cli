@@ -2,6 +2,8 @@ const fs = require('fs');
 const path = require('path');
 const he = require('he');
 const imageSize = require('image-size');
+const crypto = require('crypto');
+const axios = require('axios');
 const logic = require('./logic.js');
 const config = require('./configLoader.js');
 const l10n = require('./assets/l10n.json');
@@ -338,6 +340,166 @@ module.exports = {
       handleError(error, response);
     }
   },
+  // download a Bilibili video and save it as a local video file in the content folder
+  bilibiliDownload: async (request, response, next) => {
+    const log = (msg) => console.log(`[bilibiliDownload] ${msg}`);
+    const bail = (status, message) => {
+      log(message);
+      response.status(status);
+      response.set('Content-Type', 'application/json');
+      response.end(JSON.stringify({ error: message }));
+    };
+
+    try {
+      const body = request.body || {};
+      const url = (body.url || '').toString().trim();
+      const folder = request.params.folder;
+
+      if (!url) return bail(400, 'Missing "url"');
+      if (!/^https?:\/\//i.test(url)) return bail(400, 'Invalid URL');
+      if (/b23\.tv\//i.test(url)) return bail(400, 'b23.tv short URLs are not supported; please paste the full bilibili.com URL');
+      if (/bilibili\.com\/bangumi\//i.test(url)) return bail(400, 'Bangumi / 番剧 URLs are not supported');
+
+      const bvMatch = url.match(/\b(BV[0-9A-Za-z]{10})\b/);
+      const avMatch = url.match(/\bav(\d{1,12})\b/i);
+      const bvid = bvMatch ? bvMatch[1] : null;
+      const aid = avMatch ? avMatch[1] : null;
+      if (!bvid && !aid) {
+        return bail(400, 'No Bilibili video id (BV or av) found in URL');
+      }
+
+      // Step 1a: cookie warmup — visit www.bilibili.com to harvest buvid3 / b_nut.
+      // B站 requires these for /x/player/wbi/* endpoints (otherwise returns -400).
+      let cookieStr = '';
+      try {
+        const warm = await axios.get('https://www.bilibili.com', {
+          timeout: 8000,
+          maxRedirects: 3,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+          }
+        });
+        cookieStr = (warm.headers['set-cookie'] || [])
+          .map((c) => c.split(';')[0])
+          .join('; ');
+      }
+      catch (e) {
+        log(`Cookie warmup failed (continuing anyway): ${e.message}`);
+      }
+
+      const baseHeaders = {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Referer': 'https://www.bilibili.com',
+        'Cookie': cookieStr
+      };
+
+      // Step 1b: get cid + title + duration via /x/web-interface/view (no WBI sign needed,
+      // returns full video metadata in one call).
+      const viewParams = bvid ? { bvid } : { aid };
+      const viewResp = await axios.get('https://api.bilibili.com/x/web-interface/view', {
+        params: viewParams,
+        timeout: 10000,
+        headers: baseHeaders
+      });
+      if (viewResp.data?.code !== 0) {
+        return bail(502, `Bilibili view API error: code=${viewResp.data?.code} message=${viewResp.data?.message}`);
+      }
+      const viewData = viewResp.data.data;
+      const title = viewData && viewData.title;
+      const duration = viewData && viewData.duration;
+      // For single-part videos cid is at data.cid; for multi-part it's at data.pages[0].cid
+      const cid = (viewData && viewData.cid) || (viewData && viewData.pages && viewData.pages[0] && viewData.pages[0].cid);
+      if (!cid) {
+        return bail(404, 'No cid returned; video may be unavailable, login-required, or region-locked');
+      }
+
+      // Step 2: get stream URL via /x/player/wbi/playurl (WBI-signed)
+      // qn=32 → 480P (anonymous ceiling); fnval=1 → MP4; platform=html5 avoids TV/app auth
+      const playUrlParams = Object.assign(
+        bvid ? { bvid } : { aid },
+        { cid, qn: 32, fnval: 1, fnver: 0, fourk: 0, platform: 'html5', high_quality: 0 }
+      );
+      const signedPlayUrlParams = await biliWbiSign(playUrlParams);
+      const playUrlResp = await axios.get('https://api.bilibili.com/x/player/wbi/playurl', {
+        params: signedPlayUrlParams,
+        timeout: 10000,
+        headers: baseHeaders
+      });
+      if (playUrlResp.data?.code !== 0) {
+        const rid = playUrlResp.headers['x-rid-result'];
+        return bail(502, `Bilibili playurl API error: code=${playUrlResp.data?.code} message=${playUrlResp.data?.message} (x-rid-result=${rid})`);
+      }
+      const playData = playUrlResp.data.data;
+      const streamUrl = (playData && playData.durl && playData.durl[0] && playData.durl[0].url)
+        || (playData && playData.dash && playData.dash.video && playData.dash.video[0] && playData.dash.video[0].baseUrl)
+        || (playData && playData.durl && playData.durl[0] && playData.durl[0].backup_url && playData.durl[0].backup_url[0]);
+      if (!streamUrl) {
+        return bail(404, 'No stream URL in playurl response; video may be premium-only or login-required');
+      }
+
+      // Step 3: download stream to disk
+      const targetFolder = `content/${folder}/videos`;
+      if (!fs.existsSync(targetFolder)) {
+        fs.mkdirSync(targetFolder, { recursive: true });
+      }
+      const filename = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}.mp4`;
+      const targetFile = `${targetFolder}/${filename}`;
+
+      const validation = validateFileForUpload('video', 'video/mp4', 'mp4');
+      if (validation !== 'OK') {
+        return bail(500, `Refusing to save: ${validation}`);
+      }
+
+      let downloaded = 0;
+      const writer = fs.createWriteStream(targetFile);
+      try {
+        const streamResp = await axios.get(streamUrl, {
+          responseType: 'stream',
+          timeout: 30000,
+          maxRedirects: 5,
+          headers: {
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+            'Referer': 'https://www.bilibili.com',
+            'Cookie': cookieStr
+          }
+        });
+        await new Promise((resolve, reject) => {
+          streamResp.data.on('data', (chunk) => { downloaded += chunk.length; });
+          streamResp.data.on('error', reject);
+          writer.on('error', reject);
+          writer.on('finish', resolve);
+          streamResp.data.pipe(writer);
+        });
+      }
+      catch (e) {
+        try { writer.destroy(); } catch (_) {}
+        if (fs.existsSync(targetFile)) {
+          try { fs.unlinkSync(targetFile); } catch (_) {}
+        }
+        return bail(502, `Stream download failed: ${e.message}`);
+      }
+
+      log(`Downloaded ${downloaded} bytes for ${bvid || `av${aid}`} (${title || 'untitled'})`);
+
+      const output = {
+        mime: 'video/mp4',
+        path: `videos/${filename}`,
+        size: downloaded,
+        metadata: {
+          provider: 'Bilibili',
+          bvid: bvid || null,
+          aid: aid || null,
+          title: title || null,
+          duration: duration || null
+        }
+      };
+      response.set('Content-Type', 'application/json');
+      response.end(JSON.stringify(output));
+    }
+    catch (error) {
+      handleError(error, response);
+    }
+  },
   // updates content.json file with data from content type editor form
   saveContent: (request, response, next) => {
     try {
@@ -620,6 +782,71 @@ module.exports = {
     }
   }
 }
+
+/**
+ * Bilibili WBI signing helpers.
+ * The WBI signature is required by api.bilibili.com for /x/player/wbi/* endpoints
+ * since the 2023 anti-bot update. See:
+ *   https://github.com/BACNext/bilibili-API-collect-backup/blob/master/docs/misc/sign/wbi.md
+ *
+ * Algorithm:
+ *   1. Fetch /x/web-interface/nav → get img_key + sub_key (32 chars each)
+ *   2. raw_wbi_key = img_key + sub_key (~64 chars)
+ *   3. mixin_key = pick 32 chars from raw_wbi_key by indices in MIXIN_KEY_ENC_TAB (64 entries)
+ *   4. w_rid = md5(sorted_encoded_query + wts + mixin_key)
+ */
+const biliMixinKeyEncTab = [
+  46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+  27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+  37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+  22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52
+];
+let _biliWbiCache = { keys: null, expiresAt: 0 };
+const biliGetWbiKeys = async () => {
+  if (_biliWbiCache.keys && Date.now() < _biliWbiCache.expiresAt) {
+    return _biliWbiCache.keys;
+  }
+  const nav = await axios.get('https://api.bilibili.com/x/web-interface/nav', {
+    timeout: 8000,
+    headers: {
+      'User-Agent': 'Mozilla/5.0 h5p-cli-bilibili-downloader',
+      'Referer': 'https://www.bilibili.com'
+    }
+  });
+  const wbiImg = nav.data && nav.data.data && nav.data.data.wbi_img;
+  if (!wbiImg) {
+    throw new Error('Bilibili /nav response missing wbi_img');
+  }
+  const fileFromUrl = (u) => (u.split('/').pop() || '').split('.')[0] || '';
+  _biliWbiCache.keys = {
+    imgKey: fileFromUrl(wbiImg.img_url),
+    subKey: fileFromUrl(wbiImg.sub_url)
+  };
+  _biliWbiCache.expiresAt = Date.now() + 60 * 60 * 1000; // 1h
+  return _biliWbiCache.keys;
+};
+const biliWbiSign = async (params) => {
+  const { imgKey, subKey } = await biliGetWbiKeys();
+  // Concatenate first, then pick by table indices (per B站 docs).
+  const rawWbiKey = imgKey + subKey;
+  const mixinKey = biliMixinKeyEncTab.map((i) => rawWbiKey[i] || '').join('').slice(0, 32);
+  const sanitize = (v) => (v + '').replace(/[!'()*]/g, '');
+  const sortedKeys = Object.keys(params).sort();
+  // encodeURIComponent yields %20 for spaces and uppercase hex — matches B站 expectations.
+  // Per B站 docs: md5( sorted_encoded_query + wts + mixin_key ), where wts is appended
+  // to the query (NOT inserted in its sort position). Both yield the same final string
+  // because we encode the unsorted-includes-wts path and append — we just need a `&` between.
+  const query = sortedKeys
+    .map((k) => `${encodeURIComponent(k)}=${encodeURIComponent(sanitize(params[k]))}`)
+    .join('&');
+  const wts = Math.floor(Date.now() / 1000);
+  const w_rid = crypto.createHash('md5').update(`${query}&wts=${wts}${mixinKey}`).digest('hex');
+  const signed = {};
+  sortedKeys.forEach((k) => { signed[k] = params[k]; });
+  signed.wts = wts;
+  signed.w_rid = w_rid;
+  return signed;
+};
 
 /**
  * Validate file for upload by mime type and extension.

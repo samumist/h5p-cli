@@ -23,6 +23,7 @@ app.post('/edit/:library/:folder/translations', api.ajaxTranslations);
 app.get('/edit/:library/:folder', api.edit);
 app.post('/edit/:library/:folder/libraries', api.ajaxLibraries);
 app.post('/edit/:library/:folder/files', multer.single('file'), api.uploadFile);
+app.post('/edit/:library/:folder/bilibili', express.json(), api.bilibiliDownload);
 app.post('/edit/:library/:folder', multer.none(), api.saveContent);
 app.get('/content-user-data/:folder/:type/:id', api.getUserData);
 app.post('/content-user-data/:folder/:type/:id', api.setUserData);
