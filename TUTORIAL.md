@@ -34,12 +34,13 @@ h5p core
 
 ### 2.3 替换h5p-editor-php-library
 
-打过补丁的核心编辑库，修复了官方库无法切换语言的问题。
+克隆打过补丁的核心编辑库（develop 分支），修复了官方库无法切换语言的问题。
 
 ```bash
 cd libraries
 rm -rf h5p-editor-php-library //删除官方编辑库
-git clone https://github.com/samumist/h5p-editor-php-library.git //下载打过补丁的编辑库
+git clone https://github.com/samumist/h5p-editor-php-library.git # 下载打过补丁的编辑库
+git checkout develop # 切换到打过补丁的develop分支
 ```
 
 然后用下面的命令浏览可以安装的官方库。
@@ -58,6 +59,7 @@ h5p-blanks (h5p)
 ### 3. 设置H5P插件库，如：h5p-accordion
 
 ```bash
+# 注意：要回到开发环境根目录 my_first_h5p_environment 下操作
 h5p setup h5p-accordion //安装h5p-accordion库以及其依赖库
 ```
 
