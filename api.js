@@ -350,6 +350,17 @@ module.exports = {
       response.end(JSON.stringify({ error: message }));
     };
 
+    // Bilibili is a mainland-China service; going through the developer's proxy
+    // (set in the shell as https_proxy to bypass the GFW) is unnecessary and
+    // actively breaks downloads when the proxy is offline. Force direct
+    // connections for the duration of this handler. We snapshot the env so
+    // concurrent `h5p install/setup` work that might happen on the same event
+    // loop tick isn't affected, and restore in `finally`.
+    const origHttpsProxy = process.env.https_proxy;
+    const origHttpProxy = process.env.http_proxy;
+    delete process.env.https_proxy;
+    delete process.env.http_proxy;
+
     try {
       const body = request.body || {};
       const url = (body.url || '').toString().trim();
@@ -498,6 +509,10 @@ module.exports = {
     }
     catch (error) {
       handleError(error, response);
+    }
+    finally {
+      if (origHttpsProxy !== undefined) process.env.https_proxy = origHttpsProxy;
+      if (origHttpProxy !== undefined) process.env.http_proxy = origHttpProxy;
     }
   },
   // updates content.json file with data from content type editor form
