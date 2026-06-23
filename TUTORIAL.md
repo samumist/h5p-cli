@@ -41,6 +41,7 @@ cd libraries
 rm -rf h5p-editor-php-library //删除官方编辑库
 git clone https://github.com/samumist/h5p-editor-php-library.git # 下载打过补丁的编辑库
 git checkout develop # 切换到打过补丁的develop分支
+cd ..
 ```
 
 然后用下面的命令浏览可以安装的官方库。
@@ -86,7 +87,7 @@ h5p setup h5p-accordion //安装h5p-accordion库以及其依赖库
 └── uploads
 ```
 
-### 5. 启动开发服务器
+### 4. 启动开发服务器
 
 ```bash
 h5p server        # 默认 8080 端口
@@ -211,4 +212,107 @@ h5p register ./my-library.json
     "org": "user"
   }
 }
+```
+
+---
+
+## register 详解
+
+### 基本原理
+
+`h5p-cli` 用一份 **registry**（库清单）来知道每个库去哪里拉、怎么调用。registry 分两层：
+
+- **官方 registry**：H5P Group 维护在 [h5p/h5p-registry](https://github.com/h5p/h5p-registry)。`h5p list` 列出的就是这里的内容，**只读**，不能改。
+- **本地 registry**：`libraryRegistry.json`（在你的 h5p 开发环境根目录），可以手动维护。`register` 命令就是把库**追加**到本地 registry。
+
+**为什么要分两层**？因为 `h5p-cli` 看到的库是"官方 + 本地"的并集。官方库是绝大多数场景（h5p-accordion、h5p-video…），用 `h5p list` 找、`h5p setup <库名>` 装；本地 registry 是用来放**你自己的库**或**第三方 fork**——它们不在官方 registry 里，必须先 `register` 告诉 `h5p-cli` 才有。
+
+简单判断规则：
+
+| 场景 | 怎么用 |
+| ---- | ------ |
+| 用 H5P 官方库 | 直接 `h5p list` 找名字 → `h5p setup <库名>` |
+| 用别人/自己的库 | 先 `h5p register` → 再 `h5p setup <shortName>` |
+
+---
+
+### 场景 1：使用第三方/个人库
+
+比如你要用同事开发的 `H5PEditor.BilibiliVideo`，但这个库不在官方 registry 里。
+
+**方式 A：用 GitHub URL**（团队协作首选）
+
+```bash
+h5p register https://github.com/samumist/h5p-editor-bilibili-video
+h5p setup h5p-editor-bilibili-video
+```
+
+`register` 会从仓库的 `master` 分支读取 `library.json` 写入本地 registry。**注意**：如果你的仓库默认分支是 `main`，这一步会失败（`fatal: Remote branch master not found`），需要把 GitHub 默认分支改成 `master`。
+
+**方式 B：用本地 JSON**（快速测试）
+
+```bash
+git clone https://github.com/samumist/h5p-editor-bilibili-video
+h5p register ./h5p-editor-bilibili-video/library.json
+h5p setup h5p-editor-bilibili-video
+```
+
+不依赖默认分支，适合临时测试或 `main` 分支的库。
+
+**JSON 格式**（`library.json` 中的关键字段）：
+
+| 字段 | 必填 | 说明 |
+| ---- | ---- | ---- |
+| `id` | 是 | machine name（`H5P.BilibiliVideo`） |
+| `title` | 是 | 显示名 |
+| `repo.url` | 是 | 仓库地址 |
+| `runnable` | 是 | `true`=主库（可创建内容） |
+| `shortName` | 是 | CLI 中使用的短名（`h5p-bilibili`） |
+| `author` / `org` / `repoName` | 否 | 作者/组织/仓库名 |
+
+---
+
+### 场景 2：开发自己的库并分享
+
+完整流程（以 `H5PEditor.BilibiliVideo` 为例）：
+
+```bash
+# 1. 在 h5p 开发环境根目录安装 H5P 核心
+h5p core
+
+# 2. 注册你自己的库
+h5p register https://github.com/samumist/h5p-editor-bilibili-video
+
+# 3. 首次安装（拉所有依赖 + 构建）
+h5p setup h5p-editor-bilibili-video
+
+# 4. 在 libraries/ 目录下开发
+cd libraries/H5PEditor.BilibiliVideo-1.0
+vim scripts/bilibili-video-editor.js
+
+# 5. 本地测试（开发服务器会自动热重载）
+cd /path/to/test_env_new
+h5p server
+# 浏览器访问 http://localhost:8080
+
+# 6. 提交并推送到远程
+git add .
+git commit -m "feat: xxx"
+git push origin master
+```
+
+### temp/ 目录
+
+`temp/` 是 `h5p-cli` 计算依赖时临时克隆的目录，每次 `h5p setup` 会重新创建，**不是**开发目录。在 `temp/` 下编辑代码下次 `h5p setup` 时会被覆盖。
+
+目录结构：
+
+```text
+my_h5p_env/
+├── libraries/         # h5p-cli 安装的库（运行时使用）
+│   ├── H5P.Video-1.6/
+│   └── H5PEditor.BilibiliVideo-1.0/   # 在这里开发
+├── content/           # H5P 内容
+├── temp/              # h5p-cli 临时目录（不要手动修改）
+└── libraryRegistry.json
 ```
