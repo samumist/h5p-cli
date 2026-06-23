@@ -5,6 +5,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Overview
 
 This is an H5P CLI toolkit for running, editing, and developing H5P content types. It consists of:
+
 - A **CLI** (`h5p <command>`) for managing H5P libraries and content
 - A **dev server** (`h5p server`) providing a web UI for creating/editing H5P content
 
@@ -26,7 +27,7 @@ h5p import <folder> <archive> # Import .h5p zip archive
 
 ## Architecture
 
-```
+```text
 cli.js        # CLI entry point, parses argv and dispatches to logic.js
 logic.js      # Core business logic: registry, dependency resolution, import/export
 api.js        # Express server routes for the web UI (view, edit, dashboard)
@@ -41,12 +42,14 @@ content/      # H5P content folders, each with h5p.json and content.json
 ### Library Registry
 
 Libraries are registered in a registry fetched from `https://raw.githubusercontent.com/h5p/h5p-registry/main/libraries.json`. The registry is cached at:
+
 - Global: `~/.h5p-cli/libraryRegistry.json`
 - Local: `./libraryRegistry.json` (created for unregistered local libraries)
 
 ### Dependency Computation
 
 `computeDependencies(library, mode, version, folder)` resolves the full dependency tree for an H5P library. The `mode` is either:
+
 - `'view'` - runtime dependencies
 - `'edit'` - editor dependencies (includes view + editor-specific libs)
 
@@ -55,6 +58,7 @@ Dependencies are ordered by weight (how many other libs depend on them) to ensur
 ### Content Structure
 
 Each content folder in `content/` contains:
+
 - `h5p.json` - metadata (title, mainLibrary, preloadedDependencies)
 - `content.json` - the actual content data
 - `sessions/` - user resume state for content (created when needed)
@@ -66,6 +70,7 @@ Config `files.patterns.allowed` and `files.patterns.ignored` control which files
 ## Configuration
 
 Create a `config.js` in the project root to override defaults. Key options:
+
 - `port` - server port (default 8080)
 - `folders.libraries` - where libs are installed (default `libraries`)
 - `folders.temp` - temp directory (default `temp`)
@@ -74,5 +79,6 @@ Create a `config.js` in the project root to override defaults. Key options:
 - `saveFreq` - autosave frequency in seconds
 
 Environment variables:
+
 - `H5P_SSH_CLONE` - use SSH for git clones
 - `https_proxy` / `http_proxy` - proxy support for China mainland
